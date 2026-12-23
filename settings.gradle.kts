@@ -33,5 +33,6 @@ include(":plugin:rime")
 include(":plugin:hangul")
 include(":plugin:chewing")
 include(":plugin:sayura")
-include(":plugin:jyutping")
+// NOTE: 暂不编译粤拼插件（libime-jyutping 子模块尚未适配新版 libime 的 LRUCache API）
+// include(":plugin:jyutping")
 include(":plugin:thai")

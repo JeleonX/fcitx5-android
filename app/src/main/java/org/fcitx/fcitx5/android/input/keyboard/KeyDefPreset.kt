@@ -329,3 +329,132 @@ class NumPadKey(
         Behavior.Press(KeyAction.SymAction(KeySym(sym), NumLockState))
     )
 )
+
+/**
+ * 笔画输入法专用按键：界面展示笔画符号或通配，底层向 fcitx5 发送对应的编码字母或通配符
+ */
+class StrokeKey(
+    displayText: String,
+    val code: String,
+    textSize: Float = 26f,
+    percentWidth: Float = 0.2333f,
+    variant: Variant = Variant.Normal
+) : KeyDef(
+    Appearance.Text(
+        displayText = displayText,
+        textSize = textSize,
+        percentWidth = percentWidth,
+        variant = variant
+    ),
+    setOf(
+        Behavior.Press(KeyAction.FcitxKeyAction(code))
+    ),
+    arrayOf(
+        Popup.Preview(displayText)
+    )
+)
+
+/**
+ * 固定全角中文标点按键：直接展示并提交全角符号，不受半角/英文标点状态影响
+ */
+class FullWidthSymbolKey(
+    val symbol: String,
+    percentWidth: Float = 0.1f,
+    variant: Variant = Variant.Normal,
+    textSize: Float = 23f,
+    popup: Array<Popup>? = null
+) : KeyDef(
+    Appearance.Text(
+        displayText = symbol,
+        textSize = textSize,
+        percentWidth = percentWidth,
+        variant = variant
+    ),
+    setOf(
+        Behavior.Press(KeyAction.CommitAction(symbol))
+    ),
+    popup ?: arrayOf(
+        Popup.Preview(symbol)
+    )
+)
+
+/**
+ * 固定全角逗号按键（保留长按 Emoji / QuickPhrase / Unicode 菜单）
+ */
+class FullWidthCommaKey(
+    percentWidth: Float,
+    variant: Variant
+) : KeyDef(
+    Appearance.ImageText(
+        displayText = "，",
+        textSize = 23f,
+        percentWidth = percentWidth,
+        variant = variant,
+        src = R.drawable.ic_baseline_tag_faces_24
+    ),
+    setOf(
+        Behavior.Press(KeyAction.CommitAction("，"))
+    ),
+    arrayOf(
+        Popup.Preview("，"),
+        Popup.Menu(
+            arrayOf(
+                Popup.Menu.Item(
+                    "Emoji",
+                    R.drawable.ic_baseline_tag_faces_24,
+                    KeyAction.PickerSwitchAction()
+                ),
+                Popup.Menu.Item(
+                    "QuickPhrase",
+                    R.drawable.ic_baseline_format_quote_24,
+                    KeyAction.QuickPhraseAction
+                ),
+                Popup.Menu.Item(
+                    "Unicode",
+                    R.drawable.ic_logo_unicode,
+                    KeyAction.UnicodeAction
+                )
+            )
+        )
+    )
+)
+
+/**
+ * 笔画输入法清空/重输按键：调用 fcitx5 reset() 清除当前未上屏的笔画编码
+ */
+class StrokeResetKey(
+    displayText: String = "重输",
+    percentWidth: Float = 0.15f,
+    variant: Variant = Variant.Alternative
+) : KeyDef(
+    Appearance.Text(
+        displayText = displayText,
+        textSize = 15f,
+        textStyle = Typeface.BOLD,
+        percentWidth = percentWidth,
+        variant = variant
+    ),
+    setOf(
+        Behavior.Press(KeyAction.ResetAction)
+    )
+)
+
+/**
+ * 笔画输入法切换九宫格数字键盘按键：样式参考 Gboard（向上空心箭头 + 底部 123）
+ */
+class StrokeNumberSwitchKey(
+    percentWidth: Float = 0.15f,
+    variant: Variant = Variant.Alternative
+) : KeyDef(
+    Appearance.ImageText(
+        displayText = "123",
+        textSize = 10.5f,
+        textStyle = Typeface.BOLD,
+        src = R.drawable.ic_capslock_none,
+        percentWidth = percentWidth,
+        variant = variant
+    ),
+    setOf(
+        Behavior.Press(KeyAction.LayoutSwitchAction(NumberKeyboard.Name))
+    )
+)
