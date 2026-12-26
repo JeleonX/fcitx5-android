@@ -58,6 +58,7 @@ import org.fcitx.fcitx5.android.core.SubtypeManager
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.FcitxDaemon
 import org.fcitx.fcitx5.android.data.InputFeedbacks
+import org.fcitx.fcitx5.android.data.table.StrokePredictionEngine
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
@@ -309,7 +310,14 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
             }
             is FcitxEvent.ClientPreeditEvent -> {
-                updateComposingText(event.data)
+                // 笔画输入法不在 App 输入框内写入原始编码字母（如 pspzs），仅保留键盘上方笔画提示，与 Gboard 体验一致
+                if (StrokePredictionEngine.isStrokeInputMethod(fcitx.runImmediately { inputMethodEntryCached })) {
+                    if (composing.isNotEmpty()) {
+                        updateComposingText(FormattedText.Empty)
+                    }
+                } else {
+                    updateComposingText(event.data)
+                }
             }
             is FcitxEvent.DeleteSurroundingEvent -> {
                 val (before, after) = event.data

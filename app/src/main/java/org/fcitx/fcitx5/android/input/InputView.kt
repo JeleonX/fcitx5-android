@@ -17,12 +17,18 @@ import android.widget.ImageView
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import androidx.core.view.updateLayoutParams
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.fcitx.fcitx5.android.core.CandidateWord
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxEvent
+import org.fcitx.fcitx5.android.core.FcitxKeyMapping
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.launchOnReady
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
+import org.fcitx.fcitx5.android.data.table.StrokePredictionEngine
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
@@ -325,10 +331,84 @@ class InputView(
         return insets
     }
 
+    private var strokeRecentCommitted = ""
+    private var strokePredictionActive = false
+    private var strokeLocalPredictionTexts: List<String> = emptyList()
+
+    fun isLocalStrokePrediction(): Boolean = strokePredictionActive
+
+    /**
+     * 清空笔画本地前缀联想状态；当 clearCandidates 为 true 时同步收起候选栏
+     */
+    fun clearStrokePrediction(clearCandidates: Boolean = false) {
+        val wasActive = strokePredictionActive
+        strokeRecentCommitted = ""
+        strokePredictionActive = false
+        strokeLocalPredictionTexts = emptyList()
+        if (clearCandidates && wasActive) {
+            broadcaster.onCandidateUpdate(FcitxEvent.CandidateListEvent.Data(0, emptyArray()))
+        }
+    }
+
+    /**
+     * 统一候选词点击入口：笔画本地联想词直接上屏并链式触发下一轮联想，其余交由 fcitx5 选词
+     */
+    fun selectCandidate(idx: Int, text: String) {
+        if (strokePredictionActive && idx in strokeLocalPredictionTexts.indices) {
+            val chosen = strokeLocalPredictionTexts[idx]
+            service.commitText(chosen)
+            fcitx.launchOnReady { it.reset() }
+            if (chosen.isNotEmpty() && StrokePredictionEngine.isCjkChar(chosen.last())) {
+                strokeRecentCommitted = (strokeRecentCommitted + chosen).takeLast(4)
+                showStrokePredictions()
+            } else {
+                clearStrokePrediction(clearCandidates = true)
+            }
+            return
+        }
+        fcitx.launchOnReady { it.select(idx) }
+    }
+
+    private fun isCurrentImeStroke(): Boolean {
+        return StrokePredictionEngine.isStrokeInputMethod(fcitx.runImmediately { inputMethodEntryCached })
+    }
+
+    private fun showStrokePredictions(nativeCandidates: Array<CandidateWord> = emptyArray()) {
+        val localWords = StrokePredictionEngine.predict(context, strokeRecentCommitted, limit = 8)
+        val merged = ArrayList<String>(10)
+        val seen = HashSet<String>(16)
+        localWords.forEach { word ->
+            if (seen.add(word)) merged.add(word)
+        }
+        nativeCandidates.forEach { cand ->
+            if (merged.size < 10 && cand.text.isNotEmpty() && seen.add(cand.text)) {
+                merged.add(cand.text)
+            }
+        }
+        if (merged.isEmpty()) {
+            strokePredictionActive = false
+            strokeLocalPredictionTexts = emptyList()
+            broadcaster.onCandidateUpdate(FcitxEvent.CandidateListEvent.Data(0, emptyArray()))
+            return
+        }
+        strokePredictionActive = true
+        strokeLocalPredictionTexts = merged
+        val candidateWords = merged.map { CandidateWord("", it, "", false) }.toTypedArray()
+        broadcaster.onCandidateUpdate(
+            FcitxEvent.CandidateListEvent.Data(candidateWords.size, candidateWords)
+        )
+    }
+
     /**
      * called when [InputView] is about to show, or restart
      */
     fun startInput(info: EditorInfo, capFlags: CapabilityFlags, restarting: Boolean = false) {
+        clearStrokePrediction(clearCandidates = true)
+        if (isCurrentImeStroke()) {
+            service.lifecycleScope.launch(Dispatchers.IO) {
+                StrokePredictionEngine.preload(context)
+            }
+        }
         broadcaster.onStartInput(info, capFlags)
         returnKeyDrawable.updateDrawableOnEditorInfo(info)
         if (focusChangeResetKeyboard || !restarting) {
@@ -351,18 +431,57 @@ class InputView(
 
     override fun handleFcitxEvent(it: FcitxEvent<*>) {
         when (it) {
+            is FcitxEvent.CommitStringEvent -> {
+                if (isCurrentImeStroke()) {
+                    val committed = it.data.text
+                    if (committed.isNotEmpty() && StrokePredictionEngine.isCjkChar(committed.last())) {
+                        strokeRecentCommitted = (strokeRecentCommitted + committed).takeLast(4)
+                        showStrokePredictions()
+                    } else {
+                        clearStrokePrediction(clearCandidates = true)
+                    }
+                }
+            }
+            is FcitxEvent.KeyEvent -> {
+                if (strokePredictionActive &&
+                    (it.data.sym.sym == FcitxKeyMapping.FcitxKey_BackSpace ||
+                        it.data.sym.sym == FcitxKeyMapping.FcitxKey_Return)
+                ) {
+                    clearStrokePrediction(clearCandidates = true)
+                }
+            }
             is FcitxEvent.CandidateListEvent -> {
-                broadcaster.onCandidateUpdate(it.data)
+                if (preeditEmptyState.isEmpty && isCurrentImeStroke() && strokeRecentCommitted.isNotEmpty()) {
+                    showStrokePredictions(nativeCandidates = it.data.candidates)
+                } else {
+                    strokePredictionActive = false
+                    strokeLocalPredictionTexts = emptyList()
+                    broadcaster.onCandidateUpdate(it.data)
+                }
             }
             is FcitxEvent.ClientPreeditEvent -> {
                 preeditEmptyState.updatePreeditEmptyState(clientPreedit = it.data)
+                if (!preeditEmptyState.isEmpty) {
+                    strokePredictionActive = false
+                    strokeLocalPredictionTexts = emptyList()
+                }
                 broadcaster.onClientPreeditUpdate(it.data)
             }
             is FcitxEvent.InputPanelEvent -> {
                 preeditEmptyState.updatePreeditEmptyState(preedit = it.data.preedit)
+                if (!preeditEmptyState.isEmpty) {
+                    strokePredictionActive = false
+                    strokeLocalPredictionTexts = emptyList()
+                }
                 broadcaster.onInputPanelUpdate(it.data)
             }
             is FcitxEvent.IMChangeEvent -> {
+                clearStrokePrediction(clearCandidates = true)
+                if (StrokePredictionEngine.isStrokeInputMethod(it.data)) {
+                    service.lifecycleScope.launch(Dispatchers.IO) {
+                        StrokePredictionEngine.preload(context)
+                    }
+                }
                 broadcaster.onImeUpdate(it.data)
             }
             is FcitxEvent.StatusAreaEvent -> {

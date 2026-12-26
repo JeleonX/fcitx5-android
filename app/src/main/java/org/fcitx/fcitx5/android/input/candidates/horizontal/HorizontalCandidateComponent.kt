@@ -93,10 +93,12 @@ class HorizontalCandidateComponent :
                     flexGrow = layoutFlexGrow
                 }
                 holder.itemView.setOnClickListener {
-                    fcitx.launchOnReady { it.select(holder.idx) }
+                    inputView.selectCandidate(holder.idx, holder.candidate.text)
                 }
                 holder.itemView.setOnLongClickListener {
-                    inputView.showCandidateActionMenu(holder.idx, holder.candidate.text, holder.ui.root)
+                    if (!inputView.isLocalStrokePrediction()) {
+                        inputView.showCandidateActionMenu(holder.idx, holder.candidate.text, holder.ui.root)
+                    }
                     true
                 }
             }

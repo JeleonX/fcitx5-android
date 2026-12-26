@@ -15,6 +15,7 @@ import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.InputMethodEntry
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.data.table.StrokePredictionEngine
 import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
 import org.fcitx.fcitx5.android.input.broadcast.ReturnKeyDrawableComponent
@@ -68,13 +69,19 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
     private val keyboards: HashMap<String, BaseKeyboard> by lazy {
         hashMapOf(
             TextKeyboard.Name to TextKeyboard(context, theme),
+            StrokeKeyboard.Name to StrokeKeyboard(context, theme),
             NumberKeyboard.Name to NumberKeyboard(context, theme)
         )
     }
     private var currentKeyboardName = ""
+    private var lastImeUniqueName = ""
     private var lastSymbolType: String by AppPrefs.getInstance().internal.lastSymbolLayout
 
     private val currentKeyboard: BaseKeyboard? get() = keyboards[currentKeyboardName]
+
+    private fun preferredMainLayout(ime: InputMethodEntry): String {
+        return if (StrokePredictionEngine.isStrokeInputMethod(ime)) StrokeKeyboard.Name else TextKeyboard.Name
+    }
 
     private val keyActionListener = KeyActionListener { it, source ->
         if (it is KeyAction.LayoutSwitchAction) {
@@ -91,7 +98,9 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
     // This will be called EXACTLY ONCE
     override fun onCreateView(): View {
         keyboardView = context.frameLayout(R.id.keyboard_view)
-        attachLayout(TextKeyboard.Name)
+        val initialIme = fcitx.runImmediately { inputMethodEntryCached }
+        lastImeUniqueName = initialIme.uniqueName
+        attachLayout(preferredMainLayout(initialIme))
         return keyboardView
     }
 
@@ -117,10 +126,16 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
     }
 
     fun switchLayout(to: String, remember: Boolean = true) {
-        val target = to.ifEmpty { lastSymbolType }
+        val rawTarget = to.ifEmpty { lastSymbolType }
+        // 请求返回主文字键盘（TextKeyboard.Name）时，统一按当前输入法解析目标主布局
+        val target = if (rawTarget == TextKeyboard.Name) {
+            preferredMainLayout(fcitx.runImmediately { inputMethodEntryCached })
+        } else {
+            rawTarget
+        }
         ContextCompat.getMainExecutor(service).execute {
             if (keyboards.containsKey(target)) {
-                if (remember && target != TextKeyboard.Name) {
+                if (remember && target != TextKeyboard.Name && target != StrokeKeyboard.Name) {
                     lastSymbolType = target
                 }
                 if (target == currentKeyboardName) return@execute
@@ -139,15 +154,27 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
     }
 
     override fun onStartInput(info: EditorInfo, capFlags: CapabilityFlags) {
+        val currentIme = fcitx.runImmediately { inputMethodEntryCached }
+        lastImeUniqueName = currentIme.uniqueName
         val targetLayout = when (info.inputType and InputType.TYPE_MASK_CLASS) {
             InputType.TYPE_CLASS_NUMBER -> NumberKeyboard.Name
             InputType.TYPE_CLASS_PHONE -> NumberKeyboard.Name
-            else -> TextKeyboard.Name
+            else -> preferredMainLayout(currentIme)
         }
         switchLayout(targetLayout, remember = false)
     }
 
     override fun onImeUpdate(ime: InputMethodEntry) {
+        // 仅在输入法真正切换时自动切主布局，避免用户手动切到 ABC 26 键后因状态栏刷新被切回
+        if (ime.uniqueName != lastImeUniqueName) {
+            lastImeUniqueName = ime.uniqueName
+            if (currentKeyboardName != NumberKeyboard.Name) {
+                val targetLayout = preferredMainLayout(ime)
+                if (targetLayout != currentKeyboardName) {
+                    switchLayout(targetLayout, remember = false)
+                }
+            }
+        }
         currentKeyboard?.onInputMethodUpdate(ime)
     }
 
